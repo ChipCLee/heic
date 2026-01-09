@@ -64,13 +64,68 @@ def aux_to_pillow(aux_img):
     except Exception:
         raise RuntimeError("Pillow is required. Install with: pip install Pillow")
 
+    if isinstance(aux_img, list):
+        if not aux_img:
+            raise RuntimeError("Auxiliary image list is empty.")
+        return aux_to_pillow(aux_img[0])
+    if hasattr(aux_img, "image") and aux_img is not getattr(aux_img, "image"):
+        try:
+            return aux_to_pillow(aux_img.image)
+        except Exception:
+            pass
     if hasattr(aux_img, "to_pillow"):
         return aux_img.to_pillow()
     if hasattr(aux_img, "to_pil"):
         return aux_img.to_pil()
     if hasattr(aux_img, "mode") and hasattr(aux_img, "size") and hasattr(aux_img, "data"):
         return Image.frombytes(aux_img.mode, aux_img.size, aux_img.data, "raw")
+
+    data = getattr(aux_img, "data", None)
+    width = getattr(aux_img, "width", None)
+    height = getattr(aux_img, "height", None)
+    if data is not None and width and height:
+        size = (int(width), int(height))
+        mode = getattr(aux_img, "mode", None)
+        if mode is None:
+            channels = (
+                getattr(aux_img, "n_channels", None)
+                or getattr(aux_img, "channels", None)
+                or getattr(aux_img, "num_channels", None)
+            )
+            bit_depth = (
+                getattr(aux_img, "bit_depth", None)
+                or getattr(aux_img, "bits_per_pixel", None)
+                or getattr(aux_img, "bpp", None)
+            )
+            if channels in (None, 1):
+                if bit_depth == 16:
+                    mode = "I;16"
+                elif bit_depth == 32:
+                    mode = "F"
+                else:
+                    mode = "L"
+        if mode:
+            stride = (
+                getattr(aux_img, "stride", None)
+                or getattr(aux_img, "bytes_per_line", None)
+                or getattr(aux_img, "line_size", None)
+            )
+            if stride:
+                return Image.frombytes(mode, size, data, "raw", mode, int(stride))
+            return Image.frombytes(mode, size, data, "raw")
+
     raise RuntimeError("Unsupported auxiliary image type; cannot convert to PIL image.")
+
+
+def resolve_aux_image(heif_file, aux_type, aux_img):
+    if isinstance(aux_img, list) and aux_img and isinstance(aux_img[0], int):
+        if hasattr(heif_file, "get_aux_image"):
+            item_id = aux_img[0]
+            try:
+                return heif_file.get_aux_image(item_id)
+            except TypeError:
+                return heif_file.get_aux_image(aux_type)
+    return aux_img
 
 
 def find_depth_aux(heif_file):
@@ -134,6 +189,7 @@ def main():
     args = parser.parse_args()
 
     heif_file = load_heif(args.path)
+
     print_metadata_summary(heif_file)
 
     depth_candidates = find_depth_aux(heif_file)
@@ -144,6 +200,16 @@ def main():
     depth_img = None
     depth_type = None
     for aux_type, aux_img in depth_candidates:
+        if aux_type == "urn:com:apple:photo:2019:aux:semanticskinmatte":
+            aux_img = resolve_aux_image(heif_file, aux_type, aux_img)
+            pil_img = aux_to_pillow(aux_img)
+            pil_img.save("skin_matte.png")
+            break
+        if aux_type == "urn:com:apple:photo:2020:aux:hdrgainmap":
+            aux_img = resolve_aux_image(heif_file, aux_type, aux_img)
+            pil_img = aux_to_pillow(aux_img)
+            pil_img.save("hdrgainmap.png")
+            break
         aux_type_norm = (aux_type or "").lower()
         if aux_type_norm in DEPTH_AUX_TYPES or "depth" in aux_type_norm:
             depth_type = aux_type
